@@ -118,7 +118,7 @@ function gotreply(){
 function waitedtoolong(){
 	waitedticks++;
 	if(waitedticks===1){
-		alert("danger","Server unresponsive");
+		alert("danger","The server isn't answering. Checking the connection...");
 		server.keepalive();
 	}
 	else{
@@ -210,6 +210,9 @@ var server = {
 	// Set from dropping a dead connection until we are logged in again
 	recovering: false,
 	connectStarted: 0,
+	// What to keep telling the player until we are back, and since when
+	lostMessage: "",
+	lostAt: 0,
 
 	processGameMove: function(moveData){
 		const e = moveData.message;
@@ -337,8 +340,11 @@ var server = {
 	},
 	// Leave the game and login state, and start reconnecting if we should
 	connectionLost: function(){
-		gotreply(); // no reply can come on a closed socket; stop the "Server unresponsive" alert
+		gotreply(); // no reply can come on a closed socket; stop waiting for one
 		server.loggedin=false;
+		const playing = !gameData.is_scratch && !gameData.observing && !gameData.is_game_end;
+		const lastMoveIsMine = playing && server.lastSentMove
+			&& server.lastSentMove.gameId === gameData.id && server.lastSentMove.ply === gameData.move_count - 1;
 		resetToLoginState();
 		document.getElementById("onlineplayers").style.display = "none";
 		document.getElementById("onlineplayersbadge").innerHTML = "0";
@@ -363,11 +369,14 @@ var server = {
 		document.getElementById("createSeek").removeAttribute("disabled");
 
 		if((localStorage.getItem('keeploggedin')==='true' || server.recovering) && !server.anotherlogin){
-			alert("info","Connection lost. Trying to reconnect...");
+			server.lostMessage = lastMoveIsMine ? " Your last move may not have been sent. If so, it will be sent again." : "";
+			server.lostAt = invarianttime();
+			alert("danger","Connection lost. Reconnecting..." + server.lostMessage);
 			server.startLoginTimer();
 		}
 		else{
-			alert("info","You're disconnected from server");
+			alert("danger","You're disconnected from the server." + (playing ? " Log in again to resume your game." : "")
+				+ (lastMoveIsMine ? " Check that your last move is still there." : ""));
 		}
 	},
 	// Stop listening to a connection and close it. A dead connection can take
@@ -433,6 +442,10 @@ var server = {
 	},
 	loginTimerFn: function(){
 		if(!server.anotherlogin){
+			// alerts fade after a few seconds; this can take longer
+			if(server.lostAt && invarianttime() - server.lostAt > 4000){
+				alert("danger","Still trying to reconnect..." + server.lostMessage);
+			}
 			// This timer runs until the server greets us, so a connection that has
 			// had 30s without a greeting is stuck. Packet loss can stretch a good
 			// one past 10s, so don't cut it short. Keep any login waiting on it.
@@ -1053,14 +1066,17 @@ var server = {
 				server.anotherlogin = true;
 			}
 
+			let resent = false;
 			if(e === 'Message Your game is resumed'){
-				this.resendLostMove();
+				resent = this.resendLostMove();
 				if(is2DBoard && checkIfMyMove()){
 					setDisable2DBoard(false);
 				}
 			}
 
-			alert("info", "Server says: " + msg[1]);
+			alert("info", resent
+				? "Reconnected. Your last move hadn't reached the server, so it was sent again."
+				: "Server says: " + msg[1]);
 		}
 		else if(e.startsWith("Error")){
 			const msg = e.split("Error:")[1];
@@ -1670,13 +1686,13 @@ var server = {
 	// stops just short of our last move, the move was lost: play it again.
 	resendLostMove: function(){
 		const lost = this.lastSentMove;
-		if(isSwitchingBoardMode){return;} // replayed moves are queued, so move_count isn't current
-		if(!lost || lost.gameId !== gameData.id || lost.ply !== gameData.move_count || !checkIfMyMove()){return;}
+		if(isSwitchingBoardMode){return false;} // replayed moves are queued, so move_count isn't current
+		if(!lost || lost.gameId !== gameData.id || lost.ply !== gameData.move_count || !checkIfMyMove()){return false;}
 		const message = "Game#" + lost.gameId + " " + lost.move;
 		// the server doesn't echo our own moves, so put it on the board ourselves
 		this.sendMove(lost.move);
 		this.processGameMove({type: lost.move.charAt(0), message: message, spl: message.split(" ")});
-		alert("info", "Your last move hadn't reached the server, so it was sent again");
+		return true;
 	},
 	error: function(e){
 		alert("danger",e);

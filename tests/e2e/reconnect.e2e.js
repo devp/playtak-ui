@@ -69,6 +69,10 @@ function expectMoves(page, count){
 	return expect.poll(() => page.evaluate(() => gameData.is_scratch ? null : gameData.move_count), RECONNECT).toBe(count);
 }
 
+function expectAlert(page, text){
+	return expect(page.locator('#alert-text')).toContainText(text, RECONNECT);
+}
+
 async function playC3(page){
 	const at = await page.evaluate(() => {
 		const p = board.board_objects.find((s) => s.file === 2 && s.rank === 2).position.clone().project(camera);
@@ -95,6 +99,7 @@ test('a move lost with the connection is sent again after reconnecting', async({
 	await expect.poll(() => server.connections.length, RECONNECT).toBe(2);
 	await expect.poll(() => server.sent('Game#7 P C3'), RECONNECT).toBe(1);
 	await expectMoves(page, 3);
+	await expectAlert(page, 'it was sent again');
 	expect(server.moves).toEqual(['P A1', 'P E5', 'P C3']);
 	expect(await page.evaluate(() => checkIfMyMove())).toBe(false);
 
@@ -112,6 +117,8 @@ test('a slow reconnect is given time to finish', async({page}) => {
 	server.deaf = true;
 	server.reconnectDelay = 14000; // packet loss can stretch the handshake to 10s or more
 	await playC3(page);
+	await expectAlert(page, 'Your last move may not have been sent');
+	await expectAlert(page, 'Still trying to reconnect');
 	await expect.poll(() => server.sent('Game#7 P C3'), {timeout: 30000}).toBe(1);
 	expect(server.connections.length).toBe(2);
 });
@@ -122,6 +129,7 @@ test('a move the server did receive is not sent again', async({page}) => {
 	await playC3(page);
 	await expect.poll(() => server.connections.length, RECONNECT).toBe(2);
 	await expectMoves(page, 3);
+	await expectAlert(page, 'Your game is resumed');
 	await page.waitForTimeout(500);
 	expect(server.sent('Game#7 P C3')).toBe(1);
 });
