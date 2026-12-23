@@ -1,4 +1,4 @@
-import {beforeEach, describe, expect, it, vi}from 'vitest';
+import {afterEach, beforeEach, describe, expect, it, vi}from 'vitest';
 import {Connection, serverUrl}from '../../src/shared/connection/connection.ts';
 
 // a socket the test opens, feeds and closes by hand
@@ -40,6 +40,10 @@ beforeEach(() => {
 	vi.stubGlobal('WebSocket', FakeSocket);
 	vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 	connection = new Connection(() => 'wss://example/ws');
+});
+
+afterEach(() => {
+	vi.useRealTimers();
 });
 
 describe('the server address', () => {
@@ -144,5 +148,25 @@ describe('the connection', () => {
 		expect(connection.state).toBe(FakeSocket.CLOSED);
 		connection.connect();
 		expect(FakeSocket.last).not.toBe(dead);
+	});
+
+	it('gives up on a socket that never opens, but not a slow one that does', () => {
+		vi.useFakeTimers();
+		const closed = vi.fn();
+		connection.onClose(closed);
+		connection.connect();
+		const hung = FakeSocket.last;
+		vi.advanceTimersByTime(19000);
+		expect(closed).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(2000);
+		expect(closed).toHaveBeenCalledOnce();
+		expect(hung.readyState).toBe(FakeSocket.CLOSED);
+		connection.connect();
+		expect(FakeSocket.last).not.toBe(hung);
+		vi.advanceTimersByTime(15000);
+		FakeSocket.last.open();
+		vi.advanceTimersByTime(60000);
+		expect(closed).toHaveBeenCalledOnce();
+		expect(connection.state).toBe(FakeSocket.OPEN);
 	});
 });
