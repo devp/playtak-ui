@@ -434,8 +434,9 @@ var server = {
 	loginTimerFn: function(){
 		if(!server.anotherlogin){
 			// This timer runs until the server greets us, so a connection that has
-			// had 8s without a greeting is stuck. Keep any login waiting on it.
-			if(server.connection && server.connection.readyState < 2 && invarianttime() - server.connectStarted > 8000){
+			// had 30s without a greeting is stuck. Packet loss can stretch a good
+			// one past 10s, so don't cut it short. Keep any login waiting on it.
+			if(server.connection && server.connection.readyState < 2 && invarianttime() - server.connectStarted > 30000){
 				const onopen = server.connection.onopen;
 				server.abandonConnection();
 				server.connect();

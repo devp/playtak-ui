@@ -19,12 +19,15 @@ class FakeServer{
 		this.received = [];
 		this.mute = false; // reply to nothing
 		this.deaf = false; // and lose what is sent, too
+		this.reconnectDelay = 0; // how long later connections take to be greeted
 	}
 	connect(ws){
 		this.connections.push(ws);
 		const send = (line) => ws.send(Buffer.from(line + '\n'));
-		send('Welcome!');
-		send('Login or Register');
+		setTimeout(() => {
+			send('Welcome!');
+			send('Login or Register');
+		}, this.connections.length > 1 ? this.reconnectDelay : 0);
 		ws.onMessage((data) => {
 			// a network failure affects the connection it happened to, not later ones
 			const broken = ws === this.connections[0];
@@ -102,6 +105,15 @@ test('a move lost with the connection is sent again after reconnecting', async({
 	// and the new one is used for the opponent's next move
 	server.connections[1].send(Buffer.from('Game#7 P D4\n'));
 	await expectMoves(page, 4);
+});
+
+test('a slow reconnect is given time to finish', async({page}) => {
+	const server = await startGame(page);
+	server.deaf = true;
+	server.reconnectDelay = 14000; // packet loss can stretch the handshake to 10s or more
+	await playC3(page);
+	await expect.poll(() => server.sent('Game#7 P C3'), {timeout: 30000}).toBe(1);
+	expect(server.connections.length).toBe(2);
 });
 
 test('a move the server did receive is not sent again', async({page}) => {
