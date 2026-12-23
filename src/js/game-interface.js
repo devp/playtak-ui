@@ -940,7 +940,7 @@ function isWhitePieceToMove(){
 
 function sendMove(move){
 	if(gameData.is_scratch){return;}
-	server.send("Game#" + gameData.id + " " + move);
+	server.sendMove(move);
 }
 
 function getLeftPadding(){

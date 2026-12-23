@@ -96,9 +96,16 @@ function decode_utf8(ar){
 	return out;
 }
 
+// Any message from the server counts as a reply. A lost network leaves the
+// socket looking open, so silence is the only sign of a dead connection: after
+// 4s ask for a sure reply with a PING (some commands have none), and after 8s
+// give up on the connection. Counting ticks rather than elapsed time means a
+// computer waking from sleep still gets the chance to hear back.
 let waitinginterval=null;
+let waitedticks=0;
 function waitforreply(){
 	if(waitinginterval===null){
+		waitedticks=0;
 		waitinginterval=setInterval(waitedtoolong,4000);
 	}
 }
@@ -109,7 +116,14 @@ function gotreply(){
 	}
 }
 function waitedtoolong(){
-	alert("danger","Server unresponsive");
+	waitedticks++;
+	if(waitedticks===1){
+		alert("danger","The server isn't answering. Checking the connection...");
+		server.keepalive();
+	}
+	else{
+		server.dropConnection();
+	}
 }
 
 function invarianttime(){
@@ -187,6 +201,18 @@ var server = {
 	onlinePlayers: [],
 	changeseektime: 0,
 	newSeek: false,
+	// The last move we sent: {gameId, ply, move}, where ply is how many moves the
+	// game had before it. Kept so it can be sent again if it was lost.
+	lastSentMove: null,
+	// The login command used on this page, so a dropped connection can be restored
+	// for guests and for players who didn't tick "keep me logged in".
+	sessionLogin: null,
+	// Set from losing the connection while logged in until we are logged in again
+	recovering: false,
+	connectStarted: 0,
+	// What to keep telling the player until we are back, and since when
+	lostMessage: "",
+	lostAt: 0,
 
 	processGameMove: function(moveData){
 		const e = moveData.message;
@@ -286,7 +312,9 @@ var server = {
 				// uncomment to play locally against the live server
 				//url = "www.playtak.com:9999/ws";
 			}
-			this.connection = new WebSocket(proto+url,"binary");
+			const connection = new WebSocket(proto+url,"binary");
+			this.connection = connection;
+			this.connectStarted = invarianttime();
 			this.connection.onerror = function(e){
 				// Browsers hide WebSocket failure details on purpose; the close event below has the code.
 				console.error("Connection error on " + e.target.url + " (readyState " + e.target.readyState + ")");
@@ -295,6 +323,7 @@ var server = {
 				const blob = e.data;
 				const reader = new FileReader();
 				reader.onload = function(event){
+					if(server.connection !== connection){return;} // replaced while this was being read
 					const ui8a=new Uint8Array(reader.result);
 					const res_text=decode_utf8(ui8a);
 					server.msg(res_text);
@@ -304,42 +333,85 @@ var server = {
 			};
 			this.connection.onclose = function(e){
 				console.warn("Connection closed: code=" + e.code + " reason=" + (e.reason || "(none)") + " wasClean=" + e.wasClean);
-				gotreply(); // no reply can come on a closed socket; stop the "Server unresponsive" alert
-				server.loggedin=false;
-				resetToLoginState();
-				document.getElementById("onlineplayers").style.display = "none";
-				document.getElementById("onlineplayersbadge").innerHTML = "0";
-				document.getElementById("seekcount").innerHTML = "0";
-				document.getElementById("seekcountbot").innerHTML = "0";
-				document.getElementById("gamecount").innerHTML = "0";
-				gameData.is_scratch = true;
-				gameData.observing = false;
-				gameData.id = 0;
-				document.title = "Play Tak";
-				server.myname=null;
-				server.seekslist=[];
-				server.gameslist=[];
-				server.clearGamesList();
-				server.rendeerseekslist();
-				server.updateplayerinfo();
-				stopTime();
-				if(is2DBoard){
-					set2DTimerLive(false);
-				}
-				document.getElementById("removeSeek").removeAttribute("disabled");
-				document.getElementById("createSeek").removeAttribute("disabled");
-
-				if(localStorage.getItem('keeploggedin')==='true' && !server.anotherlogin){
-					alert("info","Connection lost. Trying to reconnect...");
-					server.startLoginTimer();
-				}
-				else{
-					alert("info","You're disconnected from server");
-				}
+				if(server.connection && server.connection !== connection){return;} // already replaced
+				server.connectionLost();
 			};
 		}
 	},
+	// Leave the game and login state, and start reconnecting if we should
+	connectionLost: function(){
+		gotreply(); // no reply can come on a closed socket; stop waiting for one
+		// Only if we were logged in: we also close the connection ourselves when told
+		// we're already logged in elsewhere, and must not fight over the login.
+		if(server.loggedin && server.sessionLogin && !server.anotherlogin){
+			server.recovering = true;
+		}
+		server.loggedin=false;
+		const playing = !gameData.is_scratch && !gameData.observing && !gameData.is_game_end;
+		const lastMoveIsMine = playing && server.lastSentMove
+			&& server.lastSentMove.gameId === gameData.id && server.lastSentMove.ply === gameData.move_count - 1;
+		resetToLoginState();
+		document.getElementById("onlineplayers").style.display = "none";
+		document.getElementById("onlineplayersbadge").innerHTML = "0";
+		document.getElementById("seekcount").innerHTML = "0";
+		document.getElementById("seekcountbot").innerHTML = "0";
+		document.getElementById("gamecount").innerHTML = "0";
+		gameData.is_scratch = true;
+		gameData.observing = false;
+		gameData.id = 0;
+		document.title = "Play Tak";
+		server.myname=null;
+		server.seekslist=[];
+		server.gameslist=[];
+		server.clearGamesList();
+		server.rendeerseekslist();
+		server.updateplayerinfo();
+		stopTime();
+		if(is2DBoard){
+			set2DTimerLive(false);
+		}
+		document.getElementById("removeSeek").removeAttribute("disabled");
+		document.getElementById("createSeek").removeAttribute("disabled");
+
+		if((localStorage.getItem('keeploggedin')==='true' || server.recovering) && !server.anotherlogin){
+			server.lostMessage = lastMoveIsMine ? " Your last move may not have been sent. If so, it will be sent again." : "";
+			server.lostAt = invarianttime();
+			alert("danger","Connection lost. Reconnecting..." + server.lostMessage);
+			server.startLoginTimer();
+		}
+		else{
+			alert("danger","You're disconnected from the server." + (playing ? " Log in again to resume your game." : "")
+				+ (lastMoveIsMine ? " Check that your last move is still there." : ""));
+		}
+	},
+	// Stop listening to a connection and close it. A dead connection can take
+	// minutes to finish closing, and what it still delivers is about a session we
+	// have given up: "logged in from another window" would stop us reconnecting.
+	abandonConnection: function(){
+		const connection = this.connection;
+		this.connection = null;
+		gotreply(); // stop waiting on it, or the wait would end the next connection
+		if(connection){
+			connection.onopen = connection.onmessage = connection.onerror = connection.onclose = null;
+			connection.close();
+		}
+	},
+	// The server has gone silent: replace the connection without waiting for the
+	// browser to notice, which can take minutes while our clock runs.
+	dropConnection: function(){
+		console.warn("No reply from the server; replacing the connection");
+		this.abandonConnection();
+		this.recovering = true;
+		this.connectionLost();
+		if(!this.anotherlogin){
+			this.stopLoginTimer();
+			this.loginTimerFn();
+		}
+	},
 	logout: function(){
+		this.sessionLogin = null;
+		this.lastSentMove = null;
+		this.recovering = false;
 		localStorage.removeItem('keeploggedin');
 		localStorage.removeItem('usr');
 		localStorage.removeItem('token');
@@ -375,7 +447,22 @@ var server = {
 	},
 	loginTimerFn: function(){
 		if(!server.anotherlogin){
-			server.connect();
+			// alerts fade after a few seconds; this can take longer
+			if(server.lostAt && invarianttime() - server.lostAt > 4000){
+				alert("danger","Still trying to reconnect..." + server.lostMessage);
+			}
+			// This timer runs until the server greets us, so a connection that has
+			// had 30s without a greeting is stuck. Packet loss can stretch a good
+			// one past 10s, so don't cut it short. Keep any login waiting on it.
+			if(server.connection && server.connection.readyState < 2 && invarianttime() - server.connectStarted > 30000){
+				const onopen = server.connection.onopen;
+				server.abandonConnection();
+				server.connect();
+				server.connection.onopen = onopen;
+			}
+			else{
+				server.connect();
+			}
 			server.loginTimer = setTimeout(server.loginTimerFn,5000);
 		}
 		else{
@@ -397,7 +484,8 @@ var server = {
 			const pass = $('#login-pwd').val();
 
 			server.sendClient();
-			this.send("Login " + name + " " + pass);
+			this.sessionLogin = "Login " + name + " " + pass;
+			this.send(this.sessionLogin);
 		}
 	},
 	guestlogin: function(){
@@ -419,7 +507,8 @@ var server = {
 			}
 			localStorage.setItem("guesttokendecay",now+3600*1000*4);
 			server.sendClient();
-			this.send("Login Guest "+token);
+			this.sessionLogin = "Login Guest " + token;
+			this.send(this.sessionLogin);
 		}
 	},
 	register: function(){
@@ -779,6 +868,7 @@ var server = {
 				}
 				//Game#1 Undo
 				else if(spl[1] === "Undo"){
+					this.lastSentMove = null; // or it could be played again after a reconnect
 					undoMove();
 					alert("info", "The last move has been undone");
 					$("#undo").removeClass("i-requested-undo").removeClass("opp-requested-undo").addClass("request-undo");
@@ -880,7 +970,13 @@ var server = {
 				server.send("Login " + uname + " " + token);
 				this.tries++;
 			}
+			else if(this.recovering && this.sessionLogin && this.tries < 3){
+				server.sendClient();
+				server.send(this.sessionLogin);
+				this.tries++;
+			}
 			else{
+				this.recovering = false;
 				localStorage.removeItem("keeploggedin");
 				localStorage.removeItem("usr");
 				localStorage.removeItem("token");
@@ -912,6 +1008,8 @@ var server = {
 		}
 		//Authentication failure
 		else if(e.startsWith("Authentication failure")){
+			this.sessionLogin = null;
+			this.recovering = false;
 			localStorage.removeItem("keeploggedin");
 			localStorage.removeItem("usr");
 			localStorage.removeItem("token");
@@ -929,6 +1027,7 @@ var server = {
 		//Welcome kaka!
 		else if(e.startsWith("Welcome ")){
 			this.tries = 0;
+			this.recovering = false;
 			hideElement("loading");
 			setLoggedInState();
 			// Guest logging back in
@@ -972,13 +1071,17 @@ var server = {
 				server.anotherlogin = true;
 			}
 
+			let resent = false;
 			if(e === 'Message Your game is resumed'){
+				resent = this.resendLostMove();
 				if(is2DBoard && checkIfMyMove()){
 					setDisable2DBoard(false);
 				}
 			}
 
-			alert("info", "Server says: " + msg[1]);
+			alert("info", resent
+				? "Reconnected. Your last move hadn't reached the server, so it was sent again."
+				: "Server says: " + msg[1]);
 		}
 		else if(e.startsWith("Error")){
 			const msg = e.split("Error:")[1];
@@ -1579,6 +1682,23 @@ var server = {
 			this.error("You are not logged on to the server");
 		}
 	},
+	// Send our move in the current game. Call before counting it in gameData.
+	sendMove: function(move){
+		this.lastSentMove = {gameId: gameData.id, ply: gameData.move_count, move: move};
+		this.send("Game#" + gameData.id + " " + move);
+	},
+	// After a reconnect the server has replayed the game as it knows it. If that
+	// stops just short of our last move, the move was lost: play it again.
+	resendLostMove: function(){
+		const lost = this.lastSentMove;
+		if(isSwitchingBoardMode){return false;} // replayed moves are queued, so move_count isn't current
+		if(!lost || lost.gameId !== gameData.id || lost.ply !== gameData.move_count || !checkIfMyMove()){return false;}
+		const message = "Game#" + lost.gameId + " " + lost.move;
+		// the server doesn't echo our own moves, so put it on the board ourselves
+		this.sendMove(lost.move);
+		this.processGameMove({type: lost.move.charAt(0), message: message, spl: message.split(" ")});
+		return true;
+	},
 	error: function(e){
 		alert("danger",e);
 	},
@@ -1650,11 +1770,13 @@ var server = {
 		if(gameData.observing){return;}
 
 		if($('#undo').hasClass('request-undo')){//request undo
+			this.lastSentMove = null; // taking it back, so never resend it
 			this.send("Game#" + gameData.id + " RequestUndo");
 			$('#undo').toggleClass('request-undo i-requested-undo');
 			alert('info','Undo request sent');
 		}
 		else if($('#undo').hasClass('opp-requested-undo')){//accept request
+			this.lastSentMove = null; // taking it back, so never resend it
 			this.send("Game#" + gameData.id + " RequestUndo");
 			$('#undo').toggleClass('request-undo opp-requested-undo');
 		}
