@@ -164,8 +164,9 @@ export const useSessionStore = defineStore('session', () => {
 					retry = null;
 					return;
 				}
+				// still opening the last try: look again as soon, so its replacement isn't kept waiting
+				if(connection.state !== WebSocket.CONNECTING){wait = Math.min(wait * 2, RETRY_MAX_MS);}
 				connect();
-				wait = Math.min(wait * 2, RETRY_MAX_MS);
 				next();
 			}, wait * (0.5 + Math.random() / 2));
 		};

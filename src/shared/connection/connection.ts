@@ -10,6 +10,10 @@ export function serverUrl(location: {host: string; hostname: string}): string{
 	return local ? `ws://${location.hostname}:9999/ws` : `wss://${location.host}/ws`;
 }
 
+// A handshake the network swallowed can hang for minutes, with no other try meanwhile. A lost packet or two
+// can stretch a good one to ten seconds or so.
+const OPEN_MS = 20000;
+
 export class Connection{
 	private socket: WebSocket | null = null;
 	private listeners = new Set<EventListener>();
@@ -33,6 +37,9 @@ export class Connection{
 		this.socket = socket;
 		// a socket replaced while still closing (log out, then straight back in) has no say in the new session
 		const current = () => this.socket === socket;
+		setTimeout(() => {
+			if(current() && socket.readyState === WebSocket.CONNECTING){this.drop();}
+		}, OPEN_MS);
 		socket.onopen = () => {
 			if(!current()){return;}
 			const pending = this.pending;
@@ -79,8 +86,8 @@ export class Connection{
 		this.socket?.close();
 	}
 
-	// Gives up on a socket that has stopped answering: a dead one can take minutes to report closed, so
-	// its handlers go first and the close listeners run now
+	// Gives up on a socket that never opened or has stopped answering: a dead one can take minutes to report
+	// closed, so its handlers go first and the close listeners run now
 	drop(){
 		const socket = this.socket;
 		if(!socket){return;}

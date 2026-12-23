@@ -15,11 +15,14 @@ import {test, expect}from '@playwright/test';
 let errors;
 let sockets;
 let sent;
+// new sockets never open, as when the network swallows the handshake
+let hang;
 
 async function load(page, {storage = {}, clock = false} = {}){
 	errors = [];
 	sockets = [];
 	sent = [];
+	hang = false;
 	page.on('pageerror', (e) => errors.push(e.stack || e.message));
 	await page.route(/^https?:\/\/(?!localhost)/, (r) => r.abort());
 	await page.route(/^http:\/\/localhost:\d+\/events$/, (r) => r.fulfill({json: {categories: [], data: []}}));
@@ -28,6 +31,7 @@ async function load(page, {storage = {}, clock = false} = {}){
 	await page.routeWebSocket(/.*/, (ws) => {
 		sockets.push(ws);
 		ws.onMessage((m) => {sent.push(String(m).trim());});
+		if(hang){return new Promise(() => {});}
 	});
 	if(Object.keys(storage).length){
 		await page.addInitScript((s) => {
@@ -199,6 +203,23 @@ test('a server that stops answering: "Server unresponsive", then dropped after 3
 	await expect.poll(() => alertText(page)).toBe('Connection lost. Trying to reconnect...');
 	await page.clock.runFor(6000);
 	await expect.poll(() => sockets.length).toBe(2);
+	reply('Login or Register');
+	await expect.poll(() => lines('Login Guest').length).toBe(2);
+});
+
+test('a reconnect that hangs is given up on, and another tried', async({page}) => {
+	await load(page, {clock: true});
+	await guestIn(page);
+	hang = true;
+	socket().close();
+	await expect.poll(() => alertText(page)).toBe('Connection lost. Trying to reconnect...');
+	await page.clock.runFor(6000);
+	await expect.poll(() => sockets.length).toBe(2);
+	expect(await page.evaluate(() => takConnection.state)).toBe(0);
+	hang = false;
+	// twenty seconds for it to open, then the next try within ten
+	await page.clock.runFor(30000);
+	await expect.poll(() => sockets.length).toBe(3);
 	reply('Login or Register');
 	await expect.poll(() => lines('Login Guest').length).toBe(2);
 });
