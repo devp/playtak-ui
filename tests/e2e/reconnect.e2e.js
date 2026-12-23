@@ -148,6 +148,32 @@ test('a move that was taken back is not sent again', async({page}) => {
 	expect(server.sent('Game#7 P C3')).toBe(1);
 });
 
+test('a guest is logged back in after the server closes the connection', async({page}) => {
+	const server = await startGame(page);
+	server.deaf = true;
+	await playC3(page);
+	server.connections[0].close();
+	await expect.poll(() => server.sent('Game#7 P C3'), RECONNECT).toBe(1);
+	await expectMoves(page, 3);
+	expect(server.connections.length).toBe(2);
+});
+
+test('logging out stays logged out', async({page}) => {
+	const server = await startGame(page);
+	await page.evaluate(() => window.server.logout());
+	await page.waitForTimeout(8000);
+	expect(server.connections.length).toBe(1);
+});
+
+test('logging in from another window does not start a fight over the login', async({page}) => {
+	const server = await startGame(page);
+	server.connections[0].send(Buffer.from('Message You\'ve logged in from another window. Disconnecting\n'));
+	await page.waitForTimeout(200);
+	server.connections[0].close();
+	await page.waitForTimeout(8000);
+	expect(server.connections.length).toBe(1);
+});
+
 test('a command that gets no reply does not drop a working connection', async({page}) => {
 	const server = await startGame(page);
 	await page.evaluate(() => window.server.chat('room', 'nobody', 'hello'));

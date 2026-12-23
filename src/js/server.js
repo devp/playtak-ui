@@ -207,7 +207,7 @@ var server = {
 	// The login command used on this page, so a dropped connection can be restored
 	// for guests and for players who didn't tick "keep me logged in".
 	sessionLogin: null,
-	// Set from dropping a dead connection until we are logged in again
+	// Set from losing the connection while logged in until we are logged in again
 	recovering: false,
 	connectStarted: 0,
 	// What to keep telling the player until we are back, and since when
@@ -341,6 +341,11 @@ var server = {
 	// Leave the game and login state, and start reconnecting if we should
 	connectionLost: function(){
 		gotreply(); // no reply can come on a closed socket; stop waiting for one
+		// Only if we were logged in: we also close the connection ourselves when told
+		// we're already logged in elsewhere, and must not fight over the login.
+		if(server.loggedin && server.sessionLogin && !server.anotherlogin){
+			server.recovering = true;
+		}
 		server.loggedin=false;
 		const playing = !gameData.is_scratch && !gameData.observing && !gameData.is_game_end;
 		const lastMoveIsMine = playing && server.lastSentMove
